@@ -1,10 +1,3 @@
-<!--
-	MOCK/SCRIPTED FOR PROMO VIDEO: the "Vídeo" tab added here is a non-functional
-	demo built only for filming a recruitment teaser for the LGP ISLR thesis dataset.
-	Recorded video is never actually processed — the underlying search is always
-	triggered with the fixed query "não". Do not wire this up to real ML/video
-	processing without review.
--->
 <script lang="ts">
 	import type { Parameter, Sign } from '@/types/types';
 	export let data;
@@ -108,16 +101,6 @@
 						</Tabs.Trigger>
 					</Tabs.List>
 				</Tabs.Root>
-
-				{#if selectedTab === 'video'}
-					<!-- MOCK/SCRIPTED FOR PROMO VIDEO: Filtrar moves next to the tabs in video mode per redesign spec -->
-					<DictionaryFilter
-						tags={data.themesMap}
-						districts={data.districts}
-						bind:filterValues={$theme}
-						bind:districtFilterValues={$district}
-					/>
-				{/if}
 			</div>
 
 			<div class="flex w-full min-w-0 flex-1 flex-col gap-4 pt-4 lg:flex-row lg:gap-10">
@@ -133,8 +116,7 @@
 				{/if}
 				{#if selectedTab === 'video'}
 					<div class="flex w-full min-w-0 flex-1 flex-row">
-						<!-- MOCK/SCRIPTED FOR PROMO VIDEO: see VideoSearch.svelte header comment -->
-						<VideoSearch />
+						<VideoSearch supabase={data.supabase} {parameters} />
 					</div>
 				{/if}
 				{#if selectedTab !== 'video'}

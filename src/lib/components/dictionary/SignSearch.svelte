@@ -1,12 +1,11 @@
 <script lang="ts">
 	import { Button } from '@/components/ui/button';
-	import * as Tabs from '$lib/components/ui/tabs';
 	import type { Parameter, Sign } from '@/types/types';
 	import { afterNavigate } from '$app/navigation';
 	import { Search, X } from 'lucide-svelte';
 	import { arrayQueryParam, stringQueryParam } from '@/utils';
 	import { queryParam } from 'sveltekit-search-params';
-	import AnnotationTab from './AnnotationTab.svelte';
+	import AnnotationTabs from './AnnotationTabs.svelte';
 	import AnnotationShowcase from './AnnotationShowcase.svelte';
 
 	export let data;
@@ -75,41 +74,6 @@
 	</div>
 
 	<div class="flex w-full min-w-0 flex-1 flex-row">
-		<Tabs.Root value=" " class="flex w-full min-w-0 flex-1">
-			<Tabs.List
-				class="grid h-auto w-full min-w-0 flex-1 grid-cols-2 gap-2 bg-transparent p-0 sm:grid-cols-3 lg:grid-cols-5"
-			>
-				<AnnotationTab
-					{parameters}
-					value="configuracao"
-					displayName="Configuração"
-					bind:selectedParameterIds
-				></AnnotationTab>
-				<AnnotationTab
-					{parameters}
-					value="localizacao"
-					displayName="Localização"
-					bind:selectedParameterIds
-				></AnnotationTab>
-				<AnnotationTab
-					{parameters}
-					value="orientacao"
-					displayName="Orientação"
-					bind:selectedParameterIds
-				></AnnotationTab>
-				<AnnotationTab
-					{parameters}
-					value="movimento"
-					displayName="Movimento"
-					bind:selectedParameterIds
-				></AnnotationTab>
-				<AnnotationTab
-					{parameters}
-					value="expressao facial"
-					displayName="Expressão Facial"
-					bind:selectedParameterIds
-				></AnnotationTab>
-			</Tabs.List>
-		</Tabs.Root>
+		<AnnotationTabs {parameters} bind:selectedParameterIds />
 	</div>
 </div>

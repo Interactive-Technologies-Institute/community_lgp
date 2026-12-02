@@ -1,35 +1,31 @@
-<!--
-	MOCK/SCRIPTED FOR PROMO VIDEO: this component is a non-functional demo built
-	only for filming a recruitment teaser for the LGP ISLR thesis dataset. The
-	webcam recording captured here is never actually processed by any ML model —
-	the whole "countdown / recording / processing / results" sequence below is a
-	scripted animation on a timer. After the fake "processing" delay, it simply
-	triggers the exact same text-search code path used by TextSearch.svelte
-	(same `s` query param, same Supabase query in +page.server.ts), with the
-	query hardcoded to a fixed value per recording (first "não", then
-	"abacate" for every recording after that — see MOCK_QUERIES below). Do
-	not integrate this with real video/ML processing without review.
--->
 <script lang="ts">
 	import { onDestroy, onMount, tick } from 'svelte';
-	import { Loader2, Check, RotateCcw } from 'lucide-svelte';
-	import { queryParam } from 'sveltekit-search-params';
-	import { stringQueryParam } from '@/utils';
-	import { videoSearchStage } from './video-search-state';
+	import { Loader2, Check, RotateCcw, Upload } from 'lucide-svelte';
+	import type { SupabaseClient } from '@supabase/supabase-js';
+	import type { Parameter } from '@/types/types';
+	import VideoSearchParameters from './VideoSearchParameters.svelte';
+	import { pesquisar, VideoSearchError } from './video-search-api';
+	import {
+		aquecerPose,
+		CapturaAoVivo,
+		PoseError,
+		poseDeFicheiro,
+		prepararPose,
+	} from './video-search-pose';
+	import {
+		clearVideoSearch,
+		videoSearchId,
+		showVideoSearchPage,
+		videoSearchProposed,
+		videoSearchStage,
+	} from './video-search-state';
 
-	const search = queryParam('s', stringQueryParam(), {
-		debounceHistory: 250,
-	});
-	const page = queryParam('page', stringQueryParam());
+	export let supabase: SupabaseClient;
+	export let parameters: Parameter[];
 
-	// MOCK: the recorded sign is never sent anywhere for real recognition — the first
-	// recording is always treated as "não", every recording after that as "abacate".
-	const MOCK_QUERIES = ['não', 'abacate'];
-	let recordingCount = 0;
 	const MAX_RECORD_MS = 5000;
 	const MIN_LOADING_MS = 700;
 	const DONE_MS = 800;
-	const PROCESSING_MS = 2500;
 
 	type Stage = 'loading' | 'idle' | 'countdown' | 'rec' | 'done' | 'processing' | 'results';
 
@@ -37,13 +33,26 @@
 	let videoEl: HTMLVideoElement;
 	let canvasEl: HTMLCanvasElement;
 	let stream: MediaStream | null = null;
-	let mediaRecorder: MediaRecorder | null = null;
+	// A pose é extraída durante a gravação; o vídeo em si não é guardado nem enviado.
+	let captura: CapturaAoVivo | null = null;
+	let cameraReady = false;
+	let poseReady = false;
+	// Vídeo carregado: progresso da análise, de 0 a 1.
+	let analisando = false;
+	let analise = 0;
+	let fileInput: HTMLInputElement;
+	let fromUpload = false;
+	let controller: AbortController | null = null;
+	let pesquisaAtual = 0;
+	// Frame mostrado de um vídeo carregado: só conta o do vídeo mais recente.
+	let previewAtual = 0;
+	// O componente saiu da página (outro separador): o que ainda estiver a meio não continua.
+	let destruido = false;
 	let errorMessage = '';
 	let frozenFrame = '';
 	let countdownValue = 3;
 	let elapsedMs = 0;
 	let recordedSeconds = 0;
-	let matchedQuery = MOCK_QUERIES[0];
 
 	let timers: ReturnType<typeof setTimeout>[] = [];
 	let intervals: ReturnType<typeof setInterval>[] = [];
@@ -71,18 +80,18 @@
 	$: progressPercent =
 		stage === 'rec'
 			? Math.min(100, (elapsedMs / MAX_RECORD_MS) * 100)
-			: stage === 'done' || stage === 'processing' || stage === 'results'
-				? 100
-				: 0;
+			: stage === 'processing' && analisando
+				? analise * 100
+				: stage === 'done' || stage === 'processing'
+					? 100
+					: 0;
 
 	$: stepLabel =
-		stage === 'results'
-			? 'CONCLUÍDO'
-			: stage === 'processing'
-				? 'PASSO 3 DE 3'
-				: stage === 'rec' || stage === 'done'
-					? 'PASSO 2 DE 3'
-					: 'PASSO 1 DE 3';
+		stage === 'processing'
+			? 'PASSO 3 DE 3'
+			: stage === 'rec' || stage === 'done'
+				? 'PASSO 2 DE 3'
+				: 'PASSO 1 DE 3';
 
 	$: title =
 		stage === 'countdown'
@@ -91,48 +100,89 @@
 				? `A gravar · ${formatSeconds(elapsedSeconds)} / 0:05`
 				: stage === 'done'
 					? 'Gravação concluída'
-					: stage === 'results'
-						? 'Encontrámos gestos semelhantes'
-						: stage === 'processing'
-							? ''
-							: 'Grave o gesto que procura';
+					: stage === 'processing'
+						? ''
+						: 'Grave o gesto que procura';
 
 	$: help =
 		stage === 'countdown'
-			? 'A gravação começa no fim da contagem.'
+			? 'A gravação começa a seguir.'
 			: stage === 'rec'
-				? 'Carregue em Parar quando terminar. Para automaticamente no limite.'
+				? 'Carregue em Parar quando terminar.'
 				: stage === 'done'
 					? `${formatSeconds(recordedSeconds)} gravados.`
 					: stage === 'processing'
-						? 'Estamos a comparar a sua gravação com o dicionário.'
-						: stage === 'results'
-							? 'Não encontra o que procurava? Grave novamente.'
-							: 'Faça o gesto uma vez, com calma. A gravação dura no máximo 5 segundos.';
+						? analisando
+							? 'A analisar o vídeo no seu dispositivo.'
+							: 'A comparar com o dicionário.'
+						: 'Faça o gesto uma vez. Máximo 5 segundos.';
 
+	function carregarPose() {
+		return prepararPose().then(
+			() => true,
+			(err) => {
+				errorMessage =
+					err instanceof PoseError ? err.message : 'Não foi possível preparar o reconhecimento.';
+				return false;
+			}
+		);
+	}
+
+	// A câmara e o reconhecimento (MediaPipe) preparam-se ao mesmo tempo; só se pode gravar com os dois.
 	async function initCamera() {
 		const startedAt = Date.now();
+		const pose = carregarPose();
 		try {
-			stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+			// 16:9, como os vídeos do dicionário: a pose é normalizada pela largura e pela altura
+			// da imagem, por isso outra proporção deformava-a em relação ao dicionário.
+			const s = await navigator.mediaDevices.getUserMedia({
+				video: { width: { ideal: 1280 }, height: { ideal: 720 } },
+				audio: false,
+			});
+			// Saiu do separador enquanto o browser pedia autorização: desliga já a câmara.
+			if (destruido) {
+				s.getTracks().forEach((track) => track.stop());
+				return;
+			}
+			stream = s;
 		} catch (err) {
 			errorMessage = 'Não foi possível aceder à câmara.';
 		}
+		if (destruido) return;
+		if (stream && stage === 'loading') {
+			await tick();
+			if (videoEl) {
+				videoEl.srcObject = stream;
+				await videoEl.play().catch(() => {});
+			}
+		}
+		cameraReady = true;
+		poseReady = await pose;
+		if (destruido) return;
+		if (poseReady && stream && videoEl && stage === 'loading') {
+			// Se falhar, a gravação mostra o erro; aqui não interrompe nada.
+			await aquecerPose(videoEl).catch(() => {});
+			if (destruido) return;
+		}
 
 		const remaining = Math.max(0, MIN_LOADING_MS - (Date.now() - startedAt));
-		after(remaining, async () => {
-			if (stream) {
-				await tick();
-				if (videoEl) {
-					videoEl.srcObject = stream;
-					await videoEl.play();
-				}
-			}
-			stage = 'idle';
+		// Se entretanto já se carregou um vídeo, não volta ao início.
+		after(remaining, () => {
+			if (stage === 'loading') stage = 'idle';
 		});
 	}
 
-	function beginCountdown() {
+	async function beginCountdown() {
 		if (!stream) return;
+		errorMessage = '';
+		// O MediaPipe não arrancou à primeira (ex.: falha de rede): tenta outra vez.
+		if (!poseReady) {
+			stage = 'loading';
+			poseReady = await carregarPose();
+			if (destruido || stage !== 'loading') return;
+			stage = 'idle';
+			if (!poseReady) return;
+		}
 		stage = 'countdown';
 		countdownValue = 3;
 
@@ -153,16 +203,13 @@
 	}
 
 	function beginRecording() {
-		if (!stream) return;
+		if (!stream || !videoEl) return;
 		stage = 'rec';
 		elapsedMs = 0;
+		fromUpload = false;
 
-		try {
-			mediaRecorder = new MediaRecorder(stream);
-			mediaRecorder.start();
-		} catch (err) {
-			mediaRecorder = null;
-		}
+		captura = new CapturaAoVivo(videoEl);
+		captura.iniciar().catch(() => failSearch('Não foi possível preparar o reconhecimento.'));
 
 		const startedAt = Date.now();
 		every(100, () => {
@@ -196,42 +243,131 @@
 		recordedSeconds = Math.max(1, Math.round(elapsedMs / 1000));
 		captureFrame();
 
-		if (mediaRecorder && mediaRecorder.state !== 'inactive') {
-			mediaRecorder.stop();
-		}
-		mediaRecorder = null;
-
+		const pontos = captura?.parar() ?? Promise.resolve(new Float32Array());
+		captura = null;
 		stage = 'done';
-		after(DONE_MS, startProcessing);
-	}
-
-	function startProcessing() {
-		stage = 'processing';
-		videoSearchStage.set('processing');
-
-		// MOCK: fake recognition delay only — the query below reuses the real text-search
-		// code path (same `s`/`page` query params TextSearch.svelte sets), it is not a new call.
-		matchedQuery = MOCK_QUERIES[Math.min(recordingCount, MOCK_QUERIES.length - 1)];
-		recordingCount += 1;
-		search.set(matchedQuery);
-		page.set('1');
-
-		after(PROCESSING_MS, () => {
-			stage = 'results';
-			videoSearchStage.set('results');
+		// "Gravar novamente" (ou sair do separador) entretanto: esta gravação já não conta.
+		const gravacao = pesquisaAtual;
+		const atual = () => gravacao === pesquisaAtual && !destruido;
+		after(DONE_MS, async () => {
+			let p: Float32Array;
+			try {
+				p = await pontos;
+			} catch (err) {
+				if (atual()) {
+					failSearch(
+						err instanceof PoseError ? err.message : 'Não foi possível concluir a pesquisa.'
+					);
+				}
+				return;
+			}
+			if (atual()) startProcessing(p);
 		});
 	}
 
+	function handleFileChosen() {
+		const file = fileInput.files?.[0];
+		fileInput.value = '';
+		if (!file) return;
+		errorMessage = '';
+		fromUpload = true;
+		frozenFrame = '';
+		captureFileFrame(file);
+		startProcessing(file);
+	}
+
+	// Mostra na moldura um frame do vídeo carregado; se o browser não o conseguir abrir, fica vazia.
+	function captureFileFrame(file: File) {
+		const vez = ++previewAtual;
+		const url = URL.createObjectURL(file);
+		const preview = document.createElement('video');
+		preview.muted = true;
+		preview.preload = 'auto';
+		preview.onloadeddata = () => {
+			preview.currentTime = Math.min(preview.duration / 2 || 0, 1);
+		};
+		preview.onseeked = () => {
+			// Entretanto gravou-se de novo ou carregou-se outro vídeo: este frame já não conta.
+			if (vez !== previewAtual || !fromUpload || destruido || !canvasEl) {
+				URL.revokeObjectURL(url);
+				return;
+			}
+			canvasEl.width = preview.videoWidth;
+			canvasEl.height = preview.videoHeight;
+			canvasEl.getContext('2d')?.drawImage(preview, 0, 0);
+			frozenFrame = canvasEl.toDataURL('image/jpeg', 0.85);
+			URL.revokeObjectURL(url);
+		};
+		preview.onerror = () => URL.revokeObjectURL(url);
+		preview.src = url;
+	}
+
+	// `origem`: os pontos de uma gravação, ou um vídeo carregado, que é analisado aqui no dispositivo.
+	async function startProcessing(origem: Float32Array | File) {
+		stage = 'processing';
+		videoSearchStage.set('processing');
+		clearVideoSearch();
+
+		// Gravar de novo durante a pesquisa cancela-a: a resposta antiga já não conta.
+		const pedido = ++pesquisaAtual;
+		controller = new AbortController();
+		analise = 0;
+		analisando = origem instanceof File;
+		try {
+			const pontos =
+				origem instanceof File
+					? await poseDeFicheiro(
+							origem,
+							(fracao) => {
+								if (pedido === pesquisaAtual) analise = fracao;
+							},
+							controller.signal
+						)
+					: origem;
+			if (pedido !== pesquisaAtual) return;
+			analisando = false;
+			if (!pontos.length) throw new PoseError('A gravação ficou vazia. Tente de novo.');
+			const { id, propostos, resultados } = await pesquisar(pontos, controller.signal);
+			if (pedido !== pesquisaAtual) return;
+			await showVideoSearchPage(supabase, resultados, 1);
+			if (pedido !== pesquisaAtual) return;
+			videoSearchProposed.set(propostos);
+			videoSearchId.set(id);
+			stage = 'results';
+			videoSearchStage.set('results');
+		} catch (err) {
+			if (pedido !== pesquisaAtual) return;
+			if (err instanceof DOMException && err.name === 'AbortError') return;
+			const conhecido = err instanceof VideoSearchError || err instanceof PoseError;
+			if (!conhecido) console.error(err);
+			failSearch(conhecido ? err.message : 'Não foi possível concluir a pesquisa.');
+		}
+	}
+
+	function failSearch(message: string) {
+		recordAgain();
+		errorMessage = message;
+	}
+
 	async function recordAgain() {
+		pesquisaAtual++;
+		previewAtual++;
+		controller?.abort();
+		captura?.parar().catch(() => {});
+		captura = null;
+		analisando = false;
 		clearAllTimers();
 		frozenFrame = '';
+		errorMessage = '';
+		clearVideoSearch();
 		videoSearchStage.set('idle');
 		stage = 'idle';
 
 		await tick();
 		if (stream && videoEl) {
 			videoEl.srcObject = stream;
-			await videoEl.play();
+			// Rejeita se a pessoa carregar um vídeo logo a seguir e a pré-visualização sair da página.
+			await videoEl.play().catch(() => {});
 		}
 	}
 
@@ -239,7 +375,7 @@
 		if (stage === 'idle') beginCountdown();
 		else if (stage === 'countdown') cancelCountdown();
 		else if (stage === 'rec') stopRecording();
-		else if (stage === 'results') recordAgain();
+		else if (stage === 'done' || stage === 'processing') recordAgain();
 	}
 
 	onMount(() => {
@@ -248,109 +384,122 @@
 	});
 
 	onDestroy(() => {
+		destruido = true;
+		pesquisaAtual++;
+		previewAtual++;
 		clearAllTimers();
+		controller?.abort();
+		captura?.parar().catch(() => {});
 		stream?.getTracks().forEach((track) => track.stop());
+		clearVideoSearch();
 		videoSearchStage.set('idle');
 	});
 </script>
 
 <div class="video-panel-wrapper">
-	<div class="video-search-panel">
-		<div class="video-col">
-			<div class="video-frame" class:is-rec={stage === 'rec'} class:is-done={stage === 'done'}>
-				{#if stage === 'loading' || stage === 'idle' || stage === 'countdown' || stage === 'rec'}
-					<!-- svelte-ignore a11y-media-has-caption -->
-					<video bind:this={videoEl} class="video-feed" muted playsinline></video>
-				{/if}
-
-				{#if stage === 'done' || stage === 'processing' || stage === 'results'}
-					<img src={frozenFrame} alt="" class="video-frozen" />
-				{/if}
-
-				{#if stage === 'loading'}
-					<div class="frame-overlay" role="status" aria-live="polite">
-						<Loader2 class="h-8 w-8 animate-spin text-white" aria-hidden="true" />
-						<p class="overlay-text">A ligar a câmara…</p>
-					</div>
-				{/if}
-
-				{#if stage === 'countdown'}
-					<div class="frame-overlay overlay-dim">
-						{#key countdownValue}
-							<span class="countdown-number">{countdownValue}</span>
-						{/key}
-					</div>
-				{/if}
-
-				{#if stage === 'rec'}
-					<div class="rec-pill">
-						<span class="rec-dot" aria-hidden="true"></span>
-						REC {formatSeconds(elapsedSeconds)}
-					</div>
-				{/if}
-
-				{#if stage === 'done'}
-					<div class="frame-overlay">
-						<div class="done-check">
-							<Check class="h-9 w-9 text-white" aria-hidden="true" />
-						</div>
-					</div>
-				{/if}
-
-				{#if stage === 'processing'}
-					<div class="frame-overlay overlay-dark" role="status" aria-live="polite">
-						<Loader2 class="h-8 w-8 animate-spin text-white" aria-hidden="true" />
-						<p class="overlay-text">A reconhecer o gesto…</p>
-					</div>
-				{/if}
-
-				{#if stage === 'results'}
-					<div class="frame-overlay overlay-light"></div>
-					<div class="rec-pill results-pill">
-						A sua gravação · {formatSeconds(recordedSeconds)}
-					</div>
-				{/if}
-			</div>
-
-			<div class="progress-track">
-				<div
-					class="progress-fill"
-					class:progress-red={stage === 'rec'}
-					class:progress-green={stage === 'done' || stage === 'processing' || stage === 'results'}
-					style="width: {progressPercent}%"
-				></div>
-			</div>
-		</div>
-
-		<div class="info-col">
-			<span class="step-label">{stepLabel}</span>
-			{#if title}
-				<h3 class="step-title">{title}</h3>
-			{/if}
-			{#if help}
-				<p class="step-help">{help}</p>
-			{/if}
-
-			{#if stage === 'results'}
-				<div class="match-box">
-					<p class="match-label">Melhor correspondência</p>
-					<p class="match-value">{matchedQuery.toUpperCase()}</p>
+	{#if stage === 'results'}
+		<VideoSearchParameters {supabase} {parameters}>
+			<div class="thumb-col">
+				<div class="thumb">
+					{#if frozenFrame}
+						<img src={frozenFrame} alt="" class="video-frozen" />
+					{/if}
+					<span class="thumb-pill">
+						{fromUpload ? 'O seu vídeo' : `A sua gravação · ${formatSeconds(recordedSeconds)}`}
+					</span>
 				</div>
-			{/if}
+				<button type="button" class="again-btn" on:click={recordAgain}>
+					<RotateCcw class="h-4 w-4" aria-hidden="true" />Gravar novamente
+				</button>
+			</div>
+		</VideoSearchParameters>
+	{:else}
+		<div class="video-search-panel">
+			<div class="video-col">
+				<div class="video-frame" class:is-rec={stage === 'rec'} class:is-done={stage === 'done'}>
+					{#if stage === 'loading' || stage === 'idle' || stage === 'countdown' || stage === 'rec'}
+						<!-- svelte-ignore a11y-media-has-caption -->
+						<video bind:this={videoEl} class="video-feed" muted playsinline></video>
+					{/if}
 
-			{#if errorMessage}
-				<p class="error-text">{errorMessage}</p>
-			{/if}
+					{#if (stage === 'done' || stage === 'processing') && frozenFrame}
+						<img src={frozenFrame} alt="" class="video-frozen" />
+					{/if}
 
-			{#if stage !== 'processing'}
+					{#if stage === 'loading'}
+						<div class="frame-overlay" role="status" aria-live="polite">
+							<Loader2 class="h-8 w-8 animate-spin text-white" aria-hidden="true" />
+							<p class="overlay-text">
+								{cameraReady ? 'A preparar o reconhecimento…' : 'A ligar a câmara…'}
+							</p>
+						</div>
+					{/if}
+
+					{#if stage === 'countdown'}
+						<div class="frame-overlay overlay-dim">
+							{#key countdownValue}
+								<span class="countdown-number">{countdownValue}</span>
+							{/key}
+						</div>
+					{/if}
+
+					{#if stage === 'rec'}
+						<div class="rec-pill">
+							<span class="rec-dot" aria-hidden="true"></span>
+							REC {formatSeconds(elapsedSeconds)}
+						</div>
+					{/if}
+
+					{#if stage === 'done'}
+						<div class="frame-overlay">
+							<div class="done-check">
+								<Check class="h-9 w-9 text-white" aria-hidden="true" />
+							</div>
+						</div>
+					{/if}
+
+					{#if stage === 'processing'}
+						<div class="frame-overlay overlay-dark" role="status" aria-live="polite">
+							<Loader2 class="h-8 w-8 animate-spin text-white" aria-hidden="true" />
+							<p class="overlay-text">
+								{analisando
+									? `A analisar o vídeo… ${Math.round(analise * 100)}%`
+									: 'A reconhecer o gesto…'}
+							</p>
+						</div>
+					{/if}
+				</div>
+
+				<div class="progress-track">
+					<div
+						class="progress-fill"
+						class:progress-red={stage === 'rec'}
+						class:progress-green={stage === 'done' || stage === 'processing'}
+						style="width: {progressPercent}%"
+					></div>
+				</div>
+			</div>
+
+			<div class="info-col">
+				<span class="step-label">{stepLabel}</span>
+				{#if title}
+					<h3 class="step-title">{title}</h3>
+				{/if}
+				{#if help}
+					<p class="step-help">{help}</p>
+				{/if}
+
+				{#if errorMessage}
+					<p class="error-text">{errorMessage}</p>
+				{/if}
+
 				<button
 					type="button"
 					class="video-btn"
 					class:btn-primary={stage === 'loading' || stage === 'idle'}
-					class:btn-secondary={stage === 'countdown'}
+					class:btn-secondary={stage === 'countdown' || stage === 'done' || stage === 'processing'}
 					class:btn-stop={stage === 'rec'}
-					class:btn-outline={stage === 'results'}
-					disabled={stage === 'loading' || stage === 'done' || (stage === 'idle' && !stream)}
+					disabled={stage === 'loading' || (stage === 'idle' && !stream)}
 					on:click={handleButtonClick}
 				>
 					{#if stage === 'loading' || stage === 'idle'}
@@ -359,18 +508,37 @@
 						Cancelar
 					{:else if stage === 'rec'}
 						<span class="square" aria-hidden="true"></span>Parar
-					{:else if stage === 'done'}
-						A processar…
-					{:else if stage === 'results'}
+					{:else}
 						<RotateCcw class="h-4 w-4" aria-hidden="true" />Gravar novamente
 					{/if}
 				</button>
-			{/if}
+
+				{#if stage === 'idle'}
+					<button type="button" class="video-btn btn-secondary" on:click={() => fileInput.click()}>
+						<Upload class="h-4 w-4" aria-hidden="true" />Carregar vídeo
+					</button>
+				{/if}
+
+				{#if stage === 'loading' || stage === 'idle'}
+					<p class="privacy-note">
+						O vídeo não sai do seu dispositivo: para pesquisar, só enviamos os pontos do corpo e das
+						mãos.
+					</p>
+				{/if}
+			</div>
 		</div>
-	</div>
+	{/if}
 </div>
 
 <canvas bind:this={canvasEl} class="hidden-canvas" aria-hidden="true"></canvas>
+<input
+	bind:this={fileInput}
+	type="file"
+	accept="video/*"
+	class="hidden-canvas"
+	aria-label="Carregar vídeo"
+	on:change={handleFileChosen}
+/>
 
 <style>
 	.video-panel-wrapper {
@@ -386,6 +554,56 @@
 		flex-wrap: wrap;
 		gap: 24px;
 		width: 100%;
+	}
+
+	.thumb-col {
+		flex: 0 1 200px;
+		min-width: 180px;
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+	}
+
+	.thumb {
+		position: relative;
+		width: 100%;
+		aspect-ratio: 16 / 9;
+		border-radius: 6px;
+		border: 1px solid #cfe3fb;
+		background: #0f1b2d;
+		overflow: hidden;
+	}
+
+	.thumb-pill {
+		position: absolute;
+		left: 6px;
+		bottom: 6px;
+		background: rgba(15, 27, 45, 0.72);
+		color: #fff;
+		font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+		font-size: 11px;
+		padding: 2px 6px;
+		border-radius: 999px;
+	}
+
+	.again-btn {
+		height: 34px;
+		width: 100%;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: 6px;
+		background: #fff;
+		border: 1px solid #cfe3fb;
+		border-radius: 6px;
+		color: #3b96f5;
+		font-weight: 600;
+		font-size: 14px;
+		cursor: pointer;
+	}
+
+	.again-btn:hover {
+		background: #f5f9fe;
 	}
 
 	.video-col {
@@ -445,10 +663,6 @@
 		background: rgba(15, 27, 45, 0.35);
 	}
 
-	.overlay-light {
-		background: rgba(15, 27, 45, 0.25);
-	}
-
 	.overlay-text {
 		margin: 0;
 		color: #fff;
@@ -476,10 +690,6 @@
 		font-size: 12px;
 		padding: 4px 10px;
 		border-radius: 999px;
-	}
-
-	.results-pill {
-		font-family: inherit;
 	}
 
 	.rec-dot {
@@ -551,24 +761,10 @@
 		color: #4b5563;
 	}
 
-	.match-box {
-		background: #fff;
-		border: 1px solid #cfe3fb;
-		border-radius: 8px;
-		padding: 12px 16px;
-	}
-
-	.match-label {
-		margin: 0 0 4px;
-		font-size: 13px;
-		color: #6b7280;
-	}
-
-	.match-value {
+	.privacy-note {
 		margin: 0;
-		font-size: 20px;
-		font-weight: 700;
-		color: #2a2593;
+		font-size: 13px;
+		color: #5b7aa3;
 	}
 
 	.error-text {
@@ -625,16 +821,6 @@
 
 	.btn-stop:hover {
 		background: #fef2f2;
-	}
-
-	.btn-outline {
-		background: #fff;
-		border-color: #3b96f5;
-		color: #3b96f5;
-	}
-
-	.btn-outline:hover {
-		background: #f5f9fe;
 	}
 
 	.dot {

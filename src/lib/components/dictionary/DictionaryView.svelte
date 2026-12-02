@@ -1,17 +1,19 @@
-<!--
-	MOCK/SCRIPTED FOR PROMO VIDEO: the video-mode branches below (skeleton grid while
-	"processing", highlighted "best match" heading while "results") only ever activate
-	when selectedTab === 'video', driven by the mocked state machine in
-	VideoSearch.svelte via the shared video-search-state store. No real data or backend
-	logic is involved — see VideoSearch.svelte for details.
--->
 <script lang="ts">
 	import DictionaryGrid from './DictionaryGrid.svelte';
 	import type { Sign, Theme } from '@/types/types';
 	import { Loader2 } from 'lucide-svelte';
-	import { videoSearchStage } from './video-search-state';
+	import DictionaryPagination from './DictionaryPagination.svelte';
+	import {
+		showVideoSearchPage,
+		VIDEO_SEARCH_PER_PAGE,
+		videoSearchCorrected,
+		videoSearchPage,
+		videoSearchRanking,
+		videoSearchResults,
+		videoSearchStage,
+	} from './video-search-state';
 
-	export let data;
+	export let data: any;
 	export let signs;
 	export let themes: Theme[];
 	export let parameters;
@@ -21,6 +23,11 @@
 
 	$: featuredSigns = (data?.featuredSigns ?? []) as Sign[];
 	$: dailySigns = (data?.dailySigns ?? []) as Sign[];
+
+	async function goToVideoSearchPage(page: number) {
+		await showVideoSearchPage(data.supabase, $videoSearchRanking, page);
+		window.scrollTo(0, 0);
+	}
 </script>
 
 <div class="mx-auto flex max-w-[1400px] flex-col px-[30px]">
@@ -40,20 +47,42 @@
 		</div>
 	{:else if selectedTab === 'video' && $videoSearchStage === 'results'}
 		<div class="space-y-2 py-6 sm:py-10">
-			<h2 class="text-2xl font-extrabold text-brand-dark dark:text-foreground sm:text-3xl">
-				Gestos semelhantes à sua gravação
-			</h2>
-			<p class="text-sm text-foreground/65">Do mais para o menos semelhante</p>
+			<div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+				<h2 class="text-2xl font-extrabold text-brand-dark dark:text-foreground sm:text-3xl">
+					Gestos semelhantes
+				</h2>
+				<p class="text-sm text-foreground/65">
+					{$videoSearchCorrected
+						? 'Ordenados pela semelhança e pelos parâmetros'
+						: 'Do mais para o menos parecido'}
+				</p>
+			</div>
 			<div class="pt-4">
-				<DictionaryGrid {data} {signs} {themes} parameter={parameters} highlightFirst staggerAnimation />
+				<DictionaryGrid
+					{data}
+					signs={$videoSearchResults}
+					{themes}
+					parameter={parameters}
+					highlightFirst={$videoSearchPage === 1}
+					staggerAnimation
+				/>
 			</div>
 
-			{#if signs.length === 0}
+			{#if $videoSearchResults.length === 0}
 				<p class="py-8 text-center text-gray-500">Nenhum resultado encontrado</p>
+			{:else}
+				<div class="flex items-start justify-start pt-4">
+					<DictionaryPagination
+						count={$videoSearchRanking.length}
+						perPage={VIDEO_SEARCH_PER_PAGE}
+						currentPageNumber={$videoSearchPage}
+						totalPages={Math.ceil($videoSearchRanking.length / VIDEO_SEARCH_PER_PAGE)}
+						on:change={(event) => goToVideoSearchPage(event.detail)}
+					/>
+				</div>
 			{/if}
 		</div>
 	{:else if selectedTab === 'video'}
-		<!-- MOCK/SCRIPTED FOR PROMO VIDEO: nothing to show before a recording has been made -->
 		<div class="py-6 sm:py-10"></div>
 	{:else if isSearching}
 		<div

@@ -10,7 +10,6 @@
 	export let themes: Theme[];
 	export let parameter: Parameter[];
 	export let horizontal: boolean = false;
-	// MOCK/SCRIPTED FOR PROMO VIDEO: only ever passed true from the video search results view, see VideoSearch.svelte
 	export let highlightFirst: boolean = false;
 	export let staggerAnimation: boolean = false;
 
@@ -80,7 +79,6 @@
 							Your browser does not support the video tag.
 						</video>
 						{#if highlightFirst && index === 0}
-							<!-- MOCK/SCRIPTED FOR PROMO VIDEO: see VideoSearch.svelte header comment -->
 							<span
 								class="absolute left-2 top-2 rounded-full bg-[#3b96f5] px-2 py-1 text-xs font-semibold text-white"
 							>
@@ -109,7 +107,6 @@
 </div>
 
 <style>
-	/* MOCK/SCRIPTED FOR PROMO VIDEO: only triggered via the staggerAnimation prop from the video search results view */
 	@keyframes -global-vsFadeInUp {
 		from {
 			opacity: 0;

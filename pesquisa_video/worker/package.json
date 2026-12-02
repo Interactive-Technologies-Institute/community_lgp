@@ -1,0 +1,23 @@
+{
+	"name": "pesquisa-video-worker",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"dev": "wrangler dev --port 8787",
+		"deploy": "wrangler deploy",
+		"check": "tsc --noEmit",
+		"test": "tsx test/paridade.ts",
+		"test:http": "tsx test/http.ts",
+		"assets:local": "wrangler r2 object put pesquisa-video/modelo.onnx --file ../assets/modelo.onnx --local && wrangler r2 object put pesquisa-video/dicionario.bin --file ../assets/dicionario.bin --local && wrangler r2 object put pesquisa-video/dicionario.json --file ../assets/dicionario.json --local",
+		"assets:remoto": "wrangler r2 object put pesquisa-video/modelo.onnx --file ../assets/modelo.onnx --remote && wrangler r2 object put pesquisa-video/dicionario.bin --file ../assets/dicionario.bin --remote && wrangler r2 object put pesquisa-video/dicionario.json --file ../assets/dicionario.json --remote"
+	},
+	"dependencies": {
+		"onnxruntime-web": "1.31.1"
+	},
+	"devDependencies": {
+		"@types/node": "26.6.11",
+		"tsx": "4.23.15",
+		"typescript": "7.0.2",
+		"wrangler": "4.170.0"
+	}
+}

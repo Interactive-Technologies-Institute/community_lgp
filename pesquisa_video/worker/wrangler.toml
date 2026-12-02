@@ -1,0 +1,24 @@
+# Worker da pesquisa por vídeo. Os ficheiros do modelo (modelo.onnx, dicionario.bin,
+# dicionario.json) ficam no bucket R2 privado "pesquisa-video" (ver README.md).
+name = "pesquisa-video-lgp"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+
+# Pesquisa (modelo ONNX) pode usar mais do que os 30 s de CPU por omissão no arranque a frio.
+[limits]
+cpu_ms = 60000
+
+[[r2_buckets]]
+binding = "PESQUISA_VIDEO"
+bucket_name = "pesquisa-video"
+
+[vars]
+# Origens que podem chamar o Worker: localhost, produção (dclgp.dcitizens.eu) e o Pages
+# "community-lgp" (endereço principal e previews de cada branch ou deploy).
+ORIGENS = "http://localhost:5173,http://127.0.0.1:5173,https://dclgp.dcitizens.eu,https://community-lgp.pages.dev,https://*.community-lgp.pages.dev"
+W = "0.3"
+
+[[rules]]
+type = "CompiledWasm"
+globs = ["**/*.wasm"]
+fallthrough = true

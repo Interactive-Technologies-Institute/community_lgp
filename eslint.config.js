@@ -38,6 +38,12 @@ export default [
 		},
 	},
 	{
-		ignores: ['build/', '.svelte-kit/', 'dist/'],
+		ignores: [
+			'build/',
+			'.svelte-kit/',
+			'dist/',
+			'pesquisa_video/worker/.wrangler/',
+			'pesquisa_video/assets/',
+		],
 	},
 ];
