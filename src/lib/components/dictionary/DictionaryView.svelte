@@ -9,6 +9,7 @@
 		videoSearchCorrected,
 		videoSearchPage,
 		videoSearchRanking,
+		videoSearchReordering,
 		videoSearchResults,
 		videoSearchStage,
 	} from './video-search-state';
@@ -44,6 +45,15 @@
 					</div>
 				{/each}
 			</div>
+		</div>
+	{:else if selectedTab === 'video' && $videoSearchStage === 'results' && $videoSearchReordering}
+		<div
+			class="flex min-h-64 flex-col items-center justify-center gap-3 py-10 text-brand-grey"
+			role="status"
+			aria-live="polite"
+		>
+			<Loader2 class="h-10 w-10 animate-spin text-brand-blue" aria-hidden="true" />
+			<p class="text-center">A pesquisar gestos...</p>
 		</div>
 	{:else if selectedTab === 'video' && $videoSearchStage === 'results'}
 		<div class="space-y-2 py-6 sm:py-10">

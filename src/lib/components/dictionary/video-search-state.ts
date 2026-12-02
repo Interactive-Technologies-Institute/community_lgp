@@ -15,6 +15,8 @@ export const videoSearchRanking = writable<Resultado[]>([]);
 export const videoSearchPage = writable(1);
 export const videoSearchResults = writable<Sign[]>([]);
 export const videoSearchCorrected = writable(false);
+// A lupa foi carregada e a lista está a ser reordenada.
+export const videoSearchReordering = writable(false);
 
 // O mesmo número de gestos por página que as outras pesquisas.
 export const VIDEO_SEARCH_PER_PAGE = 9;
@@ -44,6 +46,7 @@ export function clearVideoSearch() {
 	videoSearchRanking.set([]);
 	videoSearchPage.set(1);
 	videoSearchCorrected.set(false);
+	videoSearchReordering.set(false);
 	videoSearchId.set(null);
 	videoSearchProposed.set({});
 	videoSearchResults.set([]);

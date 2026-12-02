@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { SupabaseClient } from '@supabase/supabase-js';
 	import { onDestroy } from 'svelte';
-	import { Search, Sparkles, X } from 'lucide-svelte';
+	import { Loader2, Search, Sparkles, X } from 'lucide-svelte';
 	import { Button } from '@/components/ui/button';
 	import type { Parameter } from '@/types/types';
 	import AnnotationShowcase from './AnnotationShowcase.svelte';
@@ -12,7 +12,11 @@
 		videoSearchCorrected,
 		videoSearchId,
 		videoSearchProposed,
+		videoSearchReordering,
 	} from './video-search-state';
+
+	// Tempo mínimo do "A pesquisar gestos…": com uma resposta rápida, a lista piscava sem se ver.
+	const MIN_PESQUISA_MS = 500;
 
 	export let supabase: SupabaseClient;
 	export let parameters: Parameter[];
@@ -77,6 +81,7 @@
 	onDestroy(() => {
 		pedidoAtual++;
 		controller?.abort();
+		videoSearchReordering.set(false);
 	});
 
 	async function aplicar() {
@@ -93,18 +98,22 @@
 		controller?.abort();
 		controller = new AbortController();
 		const pedido = ++pedidoAtual;
+		const atual = () => pedido === pedidoAtual && idEnviado === $videoSearchId;
+		videoSearchReordering.set(true);
+		const minimo = new Promise((resolve) => setTimeout(resolve, MIN_PESQUISA_MS));
 		try {
 			const { corrigidos, resultados } = await reordenar(idEnviado, escolhidos, controller.signal);
 			// Só se ainda for o último pedido e a mesma pesquisa (pode ter-se gravado de novo).
-			if (pedido === pedidoAtual && idEnviado === $videoSearchId) {
-				await showVideoSearchPage(supabase, resultados, 1);
-				if (pedido !== pedidoAtual || idEnviado !== $videoSearchId) return;
-				videoSearchCorrected.set(Object.keys(corrigidos).length > 0);
-				chaveAplicada = chaveEnviada;
-			}
+			if (!atual()) return;
+			await Promise.all([showVideoSearchPage(supabase, resultados, 1), minimo]);
+			if (!atual()) return;
+			videoSearchCorrected.set(Object.keys(corrigidos).length > 0);
+			chaveAplicada = chaveEnviada;
 		} catch (err) {
 			if (err instanceof VideoSearchError) errorMessage = err.message;
 			else if (!(err instanceof DOMException && err.name === 'AbortError')) throw err;
+		} finally {
+			if (pedido === pedidoAtual) videoSearchReordering.set(false);
 		}
 	}
 </script>
@@ -142,10 +151,15 @@
 						? 'shadow-[0_0_0_4px_#bcd8f7]'
 						: ''}"
 					aria-label="Atualizar resultados"
+					aria-busy={$videoSearchReordering}
 					on:click={aplicar}
 				>
-					<Search />
-					{#if pendente}
+					{#if $videoSearchReordering}
+						<Loader2 class="animate-spin" aria-hidden="true" />
+					{:else}
+						<Search />
+					{/if}
+					{#if pendente && !$videoSearchReordering}
 						<span
 							class="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-[#fde047]"
 							aria-hidden="true"
