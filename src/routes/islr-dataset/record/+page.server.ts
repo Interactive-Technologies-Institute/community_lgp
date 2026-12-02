@@ -1,4 +1,4 @@
-import { COUNTABLE_SUBMISSION_STATUSES, getTargetSigns, isIslrFeatureEnabled } from '@/server/islr';
+import { getSignSubmissionCounts, getTargetSigns, isIslrFeatureEnabled } from '@/server/islr';
 import {
 	getCrossedMilestone,
 	getMilestoneProgress,
@@ -18,7 +18,7 @@ export const load = async (event) => {
 		return redirect(302, handleSignInRedirect(event));
 	}
 
-	if (user.role !== 'admin' && user.role !== 'contributor') {
+	if (user.role !== 'admin' && user.role !== 'moderator' && user.role !== 'contributor') {
 		return redirect(302, '/');
 	}
 
@@ -42,18 +42,77 @@ export const load = async (event) => {
 
 	const { data: mySubmissions, error: submissionsError } = await event.locals.supabase
 		.from('islr_submissions')
-		.select('sign_id, status')
+		.select('sign_id')
 		.eq('contributor_id', user.id);
 
 	if (submissionsError) throw submissionsError;
 
-	const excludedIds = new Set(
-		mySubmissions
-			.filter((s) => COUNTABLE_SUBMISSION_STATUSES.includes(s.status))
-			.map((s) => s.sign_id)
-	);
+	const excludedIds = new Set(mySubmissions.map((s) => s.sign_id));
 
-	const queue = targetSigns.filter((sign) => !excludedIds.has(sign.id));
+	// Signs the contributor skipped (e.g. because they don't know them) are
+	// remembered in a per-user cookie so they don't keep coming back. Skip
+	// navigates here with ?skip=<id>; we record it and redirect to a clean URL.
+	const skippedCookieName = `islr_skipped_${user.id}`;
+	const skippedIds = new Set(
+		(event.cookies.get(skippedCookieName) ?? '')
+			.split(',')
+			.map(Number)
+			.filter((id) => Number.isInteger(id) && id > 0)
+	);
+	const skipParam = Number(event.url.searchParams.get('skip'));
+	if (Number.isInteger(skipParam) && skipParam > 0) {
+		skippedIds.add(skipParam);
+		event.cookies.set(skippedCookieName, [...skippedIds].join(','), {
+			path: '/islr-dataset/record',
+			maxAge: 60 * 60 * 24 * 365,
+			httpOnly: true,
+			sameSite: 'lax',
+		});
+		return redirect(302, '/islr-dataset/record');
+	}
+
+	const submissionCounts = await getSignSubmissionCounts(event.locals.supabase);
+
+	// Deterministic per-contributor "shuffle" used as a tiebreaker: same
+	// contributor + sign always hashes to the same value, so the queue order
+	// is stable across page loads (the "next sign" shown now still matches
+	// the "current sign" once they navigate there). Different contributors
+	// get a different tiebreak order, so they aren't all steered towards the
+	// exact same "least covered" sign at the same time.
+	const userId = user.id;
+	function tiebreakHash(signId: number): number {
+		let hash = 0;
+		const str = `${userId}:${signId}`;
+		for (let i = 0; i < str.length; i++) {
+			hash = (hash * 31 + str.charCodeAt(i)) | 0;
+		}
+		// Finalizer mix (à la MurmurHash3) so ids that differ by only their
+		// last character - e.g. neighbouring sign ids - don't produce nearly
+		// identical hashes, which would defeat the point of the tiebreak.
+		hash ^= hash >>> 16;
+		hash = Math.imul(hash, 0x85ebca6b);
+		hash ^= hash >>> 13;
+		hash = Math.imul(hash, 0xc2b2ae35);
+		hash ^= hash >>> 16;
+		return hash;
+	}
+
+	// Sort by coverage ascending, then by the per-contributor tiebreak, so
+	// under-covered signs come first without everyone getting the same order.
+	const unrecorded = targetSigns.filter((sign) => !excludedIds.has(sign.id));
+	let pending = unrecorded.filter((sign) => !skippedIds.has(sign.id));
+	// Only skipped signs left: forget the skips and offer them again rather
+	// than telling the contributor they're done.
+	if (pending.length === 0 && unrecorded.length > 0) {
+		event.cookies.delete(skippedCookieName, { path: '/islr-dataset/record' });
+		pending = unrecorded;
+	}
+	const queue = pending
+		.sort((a, b) => {
+			const countDiff = (submissionCounts.get(a.id) ?? 0) - (submissionCounts.get(b.id) ?? 0);
+			if (countDiff !== 0) return countDiff;
+			return tiebreakHash(a.id) - tiebreakHash(b.id);
+		});
 
 	if (queue.length === 0) {
 		return redirect(302, '/islr-dataset/dashboard');
@@ -113,10 +172,10 @@ export const actions = {
 
 				if (supabaseError?.code === '23505') {
 					setFlash(
-						{ type: 'error', message: 'Já existe uma submissão ativa para este gesto.' },
+						{ type: 'error', message: 'Já existe uma submissão para este gesto.' },
 						event.cookies
 					);
-					return fail(409, withFiles({ message: 'An active submission already exists.', form }));
+					return fail(409, withFiles({ message: 'A submission already exists.', form }));
 				}
 
 				if (supabaseError) {
@@ -138,7 +197,13 @@ export const actions = {
 					},
 					event.cookies
 				);
-				return redirect(303, '/islr-dataset/record');
+				// A redirect here would leave `submitting` stuck true until SvelteKit's
+				// `navigating` store resolves the follow-up navigation - fine on
+				// localhost, but slow/hanging on production network latency, which
+				// left the next recording's submit button permanently disabled.
+				// Returning normally (paired with invalidateAll on the client) resets
+				// `submitting` as soon as this response and the reload land.
+				return withFiles({ form });
 			}
 		),
 };

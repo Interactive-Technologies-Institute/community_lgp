@@ -75,6 +75,9 @@
 	const form = superForm(data.submitForm, {
 		validators: zodClient(submitIslrVideoSchema),
 		taintedMessage: null,
+		// The submit action returns normally instead of redirecting (see
+		// +page.server.ts), so this reloads `load` to advance to the next sign.
+		invalidateAll: 'force',
 		// Fires as soon as the user submits, before the upload/server round-trip,
 		// so the celebration feels instant rather than lagging behind the request.
 		onSubmit() {
@@ -94,6 +97,9 @@
 	}
 
 	let hasRecording = false;
+	// Shared by the reference video and the recorder so both boxes match the
+	// camera's real frame. Not reset per sign, so the layout doesn't jump.
+	let cameraAspectRatio: number | null = null;
 	let cameraError = false;
 	let videoInput: HTMLInputElement;
 
@@ -140,9 +146,11 @@
 		hasRecording = true;
 	}
 
+	// The server remembers the skipped sign and won't show it again (see
+	// +page.server.ts), then redirects to the next one in the queue.
 	function skip() {
 		if (nextSignId === null) return;
-		goto(`/islr-dataset/record?sign=${nextSignId}`);
+		goto(`/islr-dataset/record?skip=${currentSign.id}`);
 	}
 </script>
 
@@ -184,7 +192,8 @@
 						{#key currentSign.id}
 							<!-- svelte-ignore a11y-media-has-caption -->
 							<video
-								class="aspect-video w-full rounded-2xl bg-black object-cover"
+								class="w-full rounded-2xl bg-black object-contain"
+								style="aspect-ratio: {cameraAspectRatio ?? 16 / 9}"
 								controls
 								playsinline
 							>
@@ -217,13 +226,14 @@
 									{#if hasRecording}
 										<Button type="submit" disabled={$submitting} class="mt-3 h-12 w-full gap-2 font-bold">
 											<Check class="h-4 w-4" />
-											Guardar e seguinte
+											Submeter
 										</Button>
 									{/if}
 								</div>
 							{:else}
 								<WebcamRecording
 									submitting={$submitting}
+									bind:aspectRatio={cameraAspectRatio}
 									on:recorded={handleRecorded}
 									on:recording-started={handleRecordingStarted}
 									on:error={handleCameraError}

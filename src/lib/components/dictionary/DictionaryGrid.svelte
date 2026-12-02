@@ -55,14 +55,14 @@
 
 <div
 	class={horizontal
-		? 'flex snap-x snap-mandatory gap-4 overflow-x-auto scroll-smooth pb-3'
+		? 'flex snap-x snap-mandatory gap-4 overflow-x-auto scroll-smooth p-1 pb-3'
 		: 'grid grid-cols-1 gap-6 sm:grid-cols-2 md:grid-cols-3'}
 >
 	{#each signs as sign, index (sign.id)}
 		<!-- svelte-ignore a11y-click-events-have-key-events -->
 		<!-- svelte-ignore a11y-no-static-element-interactions -->
 		<Card.Root
-			class={`rounded-2xl border ${
+			class={`cursor-pointer rounded-2xl border ring-2 ring-transparent transition duration-200 hover:ring-brand-blue ${
 				highlightFirst && index === 0
 					? 'border-[#3b96f5] shadow-[0_0_0_1px_#3b96f5]'
 					: 'border-brand-border'

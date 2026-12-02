@@ -171,6 +171,10 @@ otp_expiry = 86400
 subject = "Convite para Contribuidor"
 content_path = "./supabase/templates/invite.html"
 
+[auth.email.template.magic_link]
+subject = "Conclua a sua inscrição como contribuidor"
+content_path = "./supabase/templates/magic_link.html"
+
 [auth.sms]
 # Allow/disallow new user signups via SMS to your project.
 enable_signup = false
@@ -280,6 +284,19 @@ inspector_port = 8083
 # Specifies static files to be bundled with the function. Supports glob patterns.
 # For example, if you want to serve static HTML pages in your function:
 # static_files = [ "./functions/MY_FUNCTION_NAME/*.html" ]
+
+# Called by pg_cron (see the islr_weekly_digest migration), which can't send
+# a user JWT. The function checks the x-digest-secret header itself.
+[functions.send-islr-weekly-digest]
+verify_jwt = false
+
+# Called from the app's server only; checks the x-islr-secret header itself.
+[functions.send-contributor-access-email]
+verify_jwt = false
+
+# Called from the app's server only; checks the x-islr-secret header itself.
+[functions.send-consent-reminder-email]
+verify_jwt = false
 
 [analytics]
 enabled = false

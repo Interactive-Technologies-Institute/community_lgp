@@ -49,25 +49,31 @@ export type Database = {
       }
       contributor_invites: {
         Row: {
+          consent_reminded_at: string | null
           created_at: string
           email: string
           id: number
+          invite_sent_at: string | null
           invited_by: string | null
           role: Database["public"]["Enums"]["user_role"]
           used_at: string | null
         }
         Insert: {
+          consent_reminded_at?: string | null
           created_at?: string
           email: string
           id?: number
+          invite_sent_at?: string | null
           invited_by?: string | null
           role?: Database["public"]["Enums"]["user_role"]
           used_at?: string | null
         }
         Update: {
+          consent_reminded_at?: string | null
           created_at?: string
           email?: string
           id?: number
+          invite_sent_at?: string | null
           invited_by?: string | null
           role?: Database["public"]["Enums"]["user_role"]
           used_at?: string | null
@@ -491,14 +497,20 @@ export type Database = {
         Row: {
           consented_at: string
           id: string
+          weekly_digest_enabled: boolean
+          weekly_digest_last_sent_week: string | null
         }
         Insert: {
           consented_at?: string
           id: string
+          weekly_digest_enabled?: boolean
+          weekly_digest_last_sent_week?: string | null
         }
         Update: {
           consented_at?: string
           id?: string
+          weekly_digest_enabled?: boolean
+          weekly_digest_last_sent_week?: string | null
         }
         Relationships: []
       }
