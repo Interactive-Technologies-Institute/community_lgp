@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onDestroy, onMount, tick } from 'svelte';
-	import { Loader2, Check, RotateCcw, Upload } from 'lucide-svelte';
+	import { Loader2, Check, Pause, Play, RotateCcw, Upload } from 'lucide-svelte';
 	import type { SupabaseClient } from '@supabase/supabase-js';
 	import type { Parameter } from '@/types/types';
 	import VideoSearchParameters from './VideoSearchParameters.svelte';
@@ -33,8 +33,18 @@
 	let videoEl: HTMLVideoElement;
 	let canvasEl: HTMLCanvasElement;
 	let stream: MediaStream | null = null;
-	// A pose é extraída durante a gravação; o vídeo em si não é guardado nem enviado.
+	// A pose é extraída durante a gravação. O vídeo nunca é enviado: só fica em memória, para a
+	// pessoa o rever na miniatura dos resultados.
 	let captura: CapturaAoVivo | null = null;
+	let gravador: MediaRecorder | null = null;
+	let gravacaoUrl = '';
+	// A gravação da câmara mostra-se em espelho, como a pré-visualização; um vídeo carregado não.
+	let gravacaoEspelho = false;
+	let thumbVideo: HTMLVideoElement;
+	let thumbTempo = 0;
+	let thumbDuracao = 0;
+	let thumbPausado = true;
+	let thumbJaReproduziu = false;
 	let cameraReady = false;
 	let poseReady = false;
 	// Vídeo carregado: progresso da análise, de 0 a 1.
@@ -44,7 +54,7 @@
 	let fromUpload = false;
 	let controller: AbortController | null = null;
 	let pesquisaAtual = 0;
-	// Frame mostrado de um vídeo carregado: só conta o do vídeo mais recente.
+	// Frame e vídeo mostrados na miniatura: só conta o da gravação ou do vídeo mais recente.
 	let previewAtual = 0;
 	// O componente saiu da página (outro separador): o que ainda estiver a meio não continua.
 	let destruido = false;
@@ -53,6 +63,7 @@
 	let countdownValue = 3;
 	let elapsedMs = 0;
 	let recordedSeconds = 0;
+	let recordedMs = 0;
 
 	let timers: ReturnType<typeof setTimeout>[] = [];
 	let intervals: ReturnType<typeof setInterval>[] = [];
@@ -74,6 +85,62 @@
 
 	function formatSeconds(totalSeconds: number) {
 		return `0:${String(Math.max(0, totalSeconds)).padStart(2, '0')}`;
+	}
+
+	function formatTempo(segundos: number) {
+		const s = Math.max(0, Math.floor(segundos));
+		return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+	}
+
+	// O webm do MediaRecorder às vezes não traz a duração (Infinity): usa-se a medida na gravação.
+	$: duracaoTotal =
+		Number.isFinite(thumbDuracao) && thumbDuracao > 0 ? thumbDuracao : recordedMs / 1000;
+	$: thumbProgresso = duracaoTotal > 0 ? Math.min(100, (thumbTempo / duracaoTotal) * 100) : 0;
+
+	function definirGravacao(url: string, espelho: boolean) {
+		if (gravacaoUrl) URL.revokeObjectURL(gravacaoUrl);
+		gravacaoUrl = url;
+		gravacaoEspelho = espelho;
+		thumbTempo = 0;
+		thumbDuracao = 0;
+		thumbJaReproduziu = false;
+	}
+
+	function iniciarGravador() {
+		if (!stream || typeof MediaRecorder === 'undefined') return;
+		const vez = previewAtual;
+		const partes: Blob[] = [];
+		let este: MediaRecorder;
+		try {
+			este = new MediaRecorder(stream);
+		} catch {
+			return; // sem gravação para rever, a miniatura fica só com o frame
+		}
+		este.ondataavailable = (e) => {
+			if (e.data.size) partes.push(e.data);
+		};
+		este.onstop = () => {
+			// Entretanto gravou-se de novo ou saiu-se do separador: esta gravação já não conta.
+			if (vez !== previewAtual || destruido || !partes.length) return;
+			definirGravacao(URL.createObjectURL(new Blob(partes, { type: este.mimeType })), true);
+		};
+		este.start();
+		gravador = este;
+	}
+
+	function pararGravador() {
+		if (gravador && gravador.state !== 'inactive') gravador.stop();
+		gravador = null;
+	}
+
+	function alternarReproducao() {
+		if (!thumbVideo) return;
+		if (thumbVideo.paused) {
+			thumbJaReproduziu = true;
+			thumbVideo.play().catch(() => {});
+		} else {
+			thumbVideo.pause();
+		}
 	}
 
 	$: elapsedSeconds = Math.min(5, Math.floor(elapsedMs / 1000));
@@ -210,6 +277,8 @@
 
 		captura = new CapturaAoVivo(videoEl);
 		captura.iniciar().catch(() => failSearch('Não foi possível preparar o reconhecimento.'));
+		definirGravacao('', false);
+		iniciarGravador();
 
 		const startedAt = Date.now();
 		every(100, () => {
@@ -241,7 +310,9 @@
 		if (stage !== 'rec') return;
 		clearAllTimers();
 		recordedSeconds = Math.max(1, Math.round(elapsedMs / 1000));
+		recordedMs = elapsedMs;
 		captureFrame();
+		pararGravador();
 
 		const pontos = captura?.parar() ?? Promise.resolve(new Float32Array());
 		captura = null;
@@ -273,6 +344,8 @@
 		fromUpload = true;
 		frozenFrame = '';
 		captureFileFrame(file);
+		recordedMs = 0;
+		definirGravacao(URL.createObjectURL(file), false);
 		startProcessing(file);
 	}
 
@@ -355,6 +428,8 @@
 		controller?.abort();
 		captura?.parar().catch(() => {});
 		captura = null;
+		pararGravador();
+		definirGravacao('', false);
 		analisando = false;
 		clearAllTimers();
 		frozenFrame = '';
@@ -390,6 +465,8 @@
 		clearAllTimers();
 		controller?.abort();
 		captura?.parar().catch(() => {});
+		pararGravador();
+		if (gravacaoUrl) URL.revokeObjectURL(gravacaoUrl);
 		stream?.getTracks().forEach((track) => track.stop());
 		clearVideoSearch();
 		videoSearchStage.set('idle');
@@ -401,12 +478,49 @@
 		<VideoSearchParameters {supabase} {parameters}>
 			<div class="thumb-col">
 				<div class="thumb">
-					{#if frozenFrame}
+					{#if gravacaoUrl}
+						<!-- svelte-ignore a11y-media-has-caption -->
+						<video
+							bind:this={thumbVideo}
+							bind:currentTime={thumbTempo}
+							bind:duration={thumbDuracao}
+							bind:paused={thumbPausado}
+							src={gravacaoUrl}
+							class="video-frozen"
+							class:video-mirror={gravacaoEspelho}
+							muted
+							playsinline
+							preload="auto"
+						></video>
+					{/if}
+					<!-- Até à primeira reprodução, o frame congelado (o vídeo podia abrir num frame preto). -->
+					{#if frozenFrame && !thumbJaReproduziu}
 						<img src={frozenFrame} alt="" class="video-frozen" />
 					{/if}
-					<span class="thumb-pill">
-						{fromUpload ? 'O seu vídeo' : `A sua gravação · ${formatSeconds(recordedSeconds)}`}
-					</span>
+					<span class="thumb-pill">{fromUpload ? 'O seu vídeo' : 'A sua gravação'}</span>
+					{#if gravacaoUrl}
+						<button
+							type="button"
+							class="thumb-play"
+							class:is-playing={!thumbPausado}
+							aria-label={thumbPausado ? 'Reproduzir a sua gravação' : 'Pausar a sua gravação'}
+							on:click={alternarReproducao}
+						>
+							{#if thumbPausado}
+								<Play class="h-5 w-5 translate-x-px fill-current" aria-hidden="true" />
+							{:else}
+								<Pause class="h-5 w-5 fill-current" aria-hidden="true" />
+							{/if}
+						</button>
+						<div class="thumb-bar">
+							<span class="thumb-time">
+								{formatTempo(thumbTempo)} / {formatTempo(Math.round(duracaoTotal))}
+							</span>
+							<span class="thumb-track" aria-hidden="true">
+								<span class="thumb-fill" style="width: {thumbProgresso}%"></span>
+							</span>
+						</div>
+					{/if}
 				</div>
 				<button type="button" class="again-btn" on:click={recordAgain}>
 					<RotateCcw class="h-4 w-4" aria-hidden="true" />Gravar novamente
@@ -557,8 +671,8 @@
 	}
 
 	.thumb-col {
-		flex: 0 1 200px;
-		min-width: 180px;
+		flex: 0 1 224px;
+		max-width: 100%;
 		display: flex;
 		flex-direction: column;
 		gap: 8px;
@@ -566,8 +680,9 @@
 
 	.thumb {
 		position: relative;
-		width: 100%;
-		aspect-ratio: 16 / 9;
+		width: 224px;
+		max-width: 100%;
+		aspect-ratio: 224 / 126;
 		border-radius: 6px;
 		border: 1px solid #cfe3fb;
 		background: #0f1b2d;
@@ -576,19 +691,90 @@
 
 	.thumb-pill {
 		position: absolute;
+		z-index: 1;
 		left: 6px;
-		bottom: 6px;
-		background: rgba(15, 27, 45, 0.72);
+		top: 6px;
+		background: rgba(20, 20, 40, 0.82);
 		color: #fff;
-		font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-		font-size: 11px;
-		padding: 2px 6px;
+		font-size: 12px;
+		line-height: 1.3;
+		padding: 2px 7px;
+		border-radius: 4px;
+	}
+
+	.video-mirror {
+		transform: scaleX(-1);
+	}
+
+	.thumb-play {
+		position: absolute;
+		z-index: 1;
+		top: 50%;
+		left: 50%;
+		width: 44px;
+		height: 44px;
+		transform: translate(-50%, -50%);
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		border: none;
 		border-radius: 999px;
+		background: rgba(20, 20, 40, 0.82);
+		color: #fff;
+		cursor: pointer;
+		transition: opacity 0.15s ease;
+	}
+
+	/* A reproduzir, o botão de pausa só aparece ao passar ou focar, para não tapar o gesto. */
+	.thumb-play.is-playing {
+		opacity: 0;
+	}
+
+	.thumb:hover .thumb-play.is-playing,
+	.thumb-play.is-playing:focus-visible {
+		opacity: 1;
+	}
+
+	.thumb-play:focus-visible {
+		outline: 2px solid #fff;
+		outline-offset: 2px;
+	}
+
+	.thumb-bar {
+		position: absolute;
+		z-index: 1;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 3px;
+		padding: 4px 8px 6px;
+		background: linear-gradient(transparent, rgba(20, 20, 40, 0.82));
+		color: #fff;
+		font-size: 12px;
+		line-height: 1.2;
+		font-variant-numeric: tabular-nums;
+	}
+
+	.thumb-track {
+		display: block;
+		height: 3px;
+		border-radius: 2px;
+		background: rgba(255, 255, 255, 0.35);
+		overflow: hidden;
+	}
+
+	.thumb-fill {
+		display: block;
+		height: 100%;
+		background: #fff;
 	}
 
 	.again-btn {
 		height: 34px;
-		width: 100%;
+		width: 224px;
+		max-width: 100%;
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;

@@ -66,19 +66,26 @@
 </script>
 
 <Popover.Root bind:open={openTab}>
-	<Popover.Trigger
-		class={cn(
-			'flex h-auto min-h-8 w-full min-w-0 flex-row items-center justify-center gap-2 rounded-lg border border-brand-border bg-brand-white px-2 text-foreground dark:bg-brand-surface',
-			openTab && 'border-brand-blue text-brand-blue'
-		)}
-	>
-		<span class="min-w-0 break-words leading-tight">{displayName}</span>
-		{#if openTab}
-			<ChevronUp class="h-5 w-5 shrink-0 pt-1" />
-		{:else}
-			<ChevronDown class="h-5 w-5 shrink-0 pt-1" />
-		{/if}
-	</Popover.Trigger>
+	{#if $$slots.trigger}
+		<!-- Gatilho próprio (o quadrado da pesquisa por vídeo): o menu abre ancorado a ele. -->
+		<Popover.Trigger asChild let:builder>
+			<slot name="trigger" {builder} />
+		</Popover.Trigger>
+	{:else}
+		<Popover.Trigger
+			class={cn(
+				'flex h-auto min-h-8 w-full min-w-0 flex-row items-center justify-center gap-2 rounded-lg border border-brand-border bg-brand-white px-2 text-foreground dark:bg-brand-surface',
+				openTab && 'border-brand-blue text-brand-blue'
+			)}
+		>
+			<span class="min-w-0 break-words leading-tight">{displayName}</span>
+			{#if openTab}
+				<ChevronUp class="h-5 w-5 shrink-0 pt-1" />
+			{:else}
+				<ChevronDown class="h-5 w-5 shrink-0 pt-1" />
+			{/if}
+		</Popover.Trigger>
+	{/if}
 
 	<Popover.Content
 		class="w-[900px] max-w-[calc(100vw-2rem)] overflow-hidden border border-brand-border p-0 drop-shadow-lg"
@@ -86,7 +93,10 @@
 		sideOffset={8}
 		avoidCollisions={false}
 	>
-		<div bind:this={scrollArea} class="relative max-h-[400px] overflow-y-auto overscroll-contain p-4">
+		<div
+			bind:this={scrollArea}
+			class="relative max-h-[400px] overflow-y-auto overscroll-contain p-4"
+		>
 			<div class="grid w-full min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 md:gap-4">
 				{#each filterByType(value) as parent}
 					{#if parent.is_parent && (parent.image || ['mão', 'braço', 'frente', 'tronco'].includes(parent.name?.toLowerCase() ?? '') || ['2ebj'].includes(parent.code?.toLowerCase() ?? ''))}
