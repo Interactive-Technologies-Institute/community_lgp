@@ -5,13 +5,21 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as ort from 'onnxruntime-web';
-import { corrigidos, Dicionario, pontuar, preprocessar, type Meta } from '../src/nucleo.ts';
+import {
+	corrigidos,
+	Dicionario,
+	pontuar,
+	preprocessar,
+	propostosComoPedidos,
+	type Meta,
+} from '../src/nucleo.ts';
 
 const ASSETS = new URL('../../assets/', import.meta.url);
 const ler = (f: string) => readFileSync(new URL(f, ASSETS));
 
 type Lista = {
 	parametros: Record<string, string[]>;
+	grupos: Record<string, string>;
 	corrigidos: Record<string, string[]>;
 	ids: number[];
 	pontuacao: number[];
@@ -74,11 +82,35 @@ await teste('pontuação: sem correções a ordem é a do cosseno', () => {
 		[2, 1, 0, 3]
 	);
 });
-await teste('pontuação: fração dos valores escolhidos', () => {
-	const d = dicionarioDeBrincar({ M: [['x', 'y'], ['x'], [], ['y']] }, 4);
-	assert.deepEqual(Array.from(d.mascara('movimento', ['x', 'y'])), [1, 0.5, 0, 0.5]);
-	// Um valor que nenhum gesto tem conta 0, mas continua a contar como escolhido.
-	assert.deepEqual(Array.from(d.mascara('movimento', ['x', 'xpto'])), [0.5, 0.5, 0, 0]);
+await teste('nota: 5 se tem o valor, 3 se tem um do mesmo grupo', () => {
+	// Grupos g1 = {a, b} e g2 = {c}; o gesto 3 está anotado com o próprio grupo g1.
+	const d = dicionarioDeBrincar(
+		{ H: [['a'], ['b'], ['c'], ['g1']], HG: [['g1'], ['g1'], ['g2'], ['g1']] },
+		4
+	);
+	// Valor fino com pai: irmãos e o pai são aparentados.
+	assert.deepEqual(Array.from(d.nota('configuracao', 'a', 'g1')), [5, 3, 0, 3]);
+	// Sem o pai, não há aparentados.
+	assert.deepEqual(Array.from(d.nota('configuracao', 'a')), [5, 0, 0, 0]);
+	// Valor de grupo: exato só quem tem o grupo, os filhos são aparentados.
+	assert.deepEqual(Array.from(d.nota('configuracao', 'g1')), [3, 3, 0, 5]);
+	// Parâmetros sem grupos: só exato.
+	const m = dicionarioDeBrincar({ M: [['x'], ['y']] }, 2);
+	assert.deepEqual(Array.from(m.nota('movimento', 'x')), [5, 0]);
+});
+await teste('pontuação: pesos da pesquisa por parâmetros, corrigidos a dobrar', () => {
+	const d = dicionarioDeBrincar({ HG: [['A'], ['B']], H: [['A'], ['B']], M: [['M1'], ['M2']] }, 2);
+	const prop = { configuracao: 'A', localizacao: null, movimento: 'M1' };
+	const t = d.termos({ configuracao: ['A'], movimento: ['M2'] }, prop);
+	// A é o proposto (100 x 1); M2 foi escolhido pela pessoa (80 x 2).
+	assert.deepEqual(
+		t.map((x) => x.peso),
+		[100, 160]
+	);
+	// Com w = 1 fica só a fração: gesto 0 = 100*5 / (260*5), gesto 1 = 160*5 / (260*5).
+	const p = pontuar(Float64Array.from([0, 0]), t, 1);
+	assert.ok(Math.abs(p[0] - 100 / 260) < 1e-12 && Math.abs(p[1] - 160 / 260) < 1e-12);
+	assert.deepEqual(propostosComoPedidos(prop), { configuracao: ['A'], movimento: ['M1'] });
 });
 await teste('correções: deixar só o proposto não conta', () => {
 	const prop = { configuracao: 'A', localizacao: null, movimento: 'M1' };
@@ -118,15 +150,20 @@ await teste('modelo ONNX dá o mesmo vetor que o PyTorch', async () => {
 	console.log(`     diferença máxima ${m.toExponential(1)}`);
 });
 
-await teste('cada gesto fica em 1.º e a proposta é a mesma', () => {
+await teste('a proposta é a mesma e cada gesto fica em 1.º só pela semelhança', () => {
+	let primeiros = 0;
 	for (const c of ref.casos) {
 		const cos = dic.semelhancas(c.vetor);
-		assert.equal(dic.lista(cos, {}, ref.w)[0].id, c.id, `gesto ${c.id} não ficou em 1.º`);
-		assert.deepEqual(dic.proposta(cos), c.propostos, `proposta diferente no gesto ${c.id}`);
+		const prop = dic.proposta(cos);
+		assert.deepEqual(prop, c.propostos, `proposta diferente no gesto ${c.id}`);
+		assert.equal(dic.lista(cos, {}, prop, {}, ref.w)[0].id, c.id, `gesto ${c.id} não ficou em 1.º`);
+		// Com os propostos a contar, o próprio gesto pode descer se a proposta não for a dele.
+		if (dic.lista(cos, propostosComoPedidos(prop), prop, {}, ref.w)[0].id === c.id) primeiros++;
 	}
+	console.log(`     com os propostos, ${primeiros} de ${ref.casos.length} ficam em 1.º`);
 });
 
-await teste('listas iguais, sem e com correções', () => {
+await teste('listas iguais, com os propostos, sem parâmetros e com correções', () => {
 	let listas = 0;
 	let trocas = 0;
 	let maxPont = 0;
@@ -136,7 +173,7 @@ await teste('listas iguais, sem e com correções', () => {
 		for (const l of c.listas) {
 			const corr = corrigidos(l.parametros, prop);
 			assert.deepEqual(corr, l.corrigidos, `correções diferentes no gesto ${c.id}`);
-			const lista = dic.lista(cos, corr, ref.w);
+			const lista = dic.lista(cos, l.parametros, prop, l.grupos, ref.w);
 			const pontPy = new Map(l.ids.map((id, i) => [id, l.pontuacao[i]]));
 			for (let i = 0; i < lista.length; i++) {
 				maxPont = Math.max(maxPont, Math.abs(lista[i].pontuacao - pontPy.get(lista[i].id)!));

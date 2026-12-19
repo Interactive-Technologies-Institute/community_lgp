@@ -33,6 +33,11 @@ COLUNAS = {"configuracao": ("HG", "H"), "localizacao": ("LR", "L"), "orientacao"
 FRAMES = 64  # o valor por omissão de lgp_pesquisa.py; o checkpoint não o guarda
 TOP_VOTO = 10
 W_INICIAL = 0.3
+# Os mesmos pesos e notas da pesquisa só por parâmetros (get_closest_signs, no Supabase).
+PESOS = {"configuracao": 100, "localizacao": 90, "movimento": 80, "orientacao": 70, "expressao": 60}
+NOTA_EXATA = 5  # o gesto tem o valor
+NOTA_APARENTADA = 3  # o gesto tem um valor do mesmo grupo
+REFORCO = 2  # um valor escolhido pela pessoa pesa o dobro de um proposto
 
 
 def read_csv(path):
@@ -50,12 +55,18 @@ def propor(cos, conjuntos, top=TOP_VOTO):
     return votes.most_common(1)[0][0] if votes else None
 
 
-def pontuar(cos, mascaras, w):
-    """(1 - w) * z(semelhança) + w * média, pelos parâmetros corrigidos, de quanto o gesto bate em
-    cada um. `mascaras`: um vetor por parâmetro corrigido, com valores entre 0 e 1."""
+def pontuar(cos, termos, w):
+    """(1 - w) * z(semelhança) + w * fração dos parâmetros. `termos`: pares (nota, peso), com a
+    nota de cada gesto (0, 3 ou 5). A fração é a soma de peso x nota a dividir pelo máximo
+    possível (todos com nota 5); sem parâmetros, é 0."""
     z = pilot.zscore(cos[None])[0]
-    frac = np.mean(mascaras, axis=0) if len(mascaras) else np.zeros_like(z)
+    maximo = sum(peso * NOTA_EXATA for _, peso in termos)
+    frac = sum(peso * nota for nota, peso in termos) / maximo if maximo else np.zeros_like(z)
     return (1 - w) * z + w * frac
+
+
+def propostos_como_pedidos(proposta):
+    return {nome: [v] for nome, v in proposta.items() if v}
 
 
 class Motor:
@@ -107,15 +118,23 @@ class Motor:
     def valor_valido(self, nome, valor):
         return nome in COLUNAS and any(valor in self.mascaras[col] for col in COLUNAS[nome])
 
-    def mascara(self, nome, valores):
-        """Fração dos valores escolhidos que o gesto tem: com dois movimentos escolhidos, um gesto
-        com os dois vale 1 e um gesto com um só vale 0.5. Um valor de grupo vale para o grupo todo;
-        um valor fino só para os gestos com esse valor."""
-        return np.mean([self.mascaras[next(c for c in COLUNAS[nome] if v in self.mascaras[c])][v]
-                        for v in valores], axis=0)
+    def nota(self, nome, valor, grupo=None):
+        """5 se o gesto tem o valor; 3 se tem algum valor do mesmo grupo; 0 se não. Só a
+        configuração (HG/H) e a localização (LR/L) têm grupos; `grupo` é o pai do valor na tabela
+        de parâmetros (sem pai, o próprio valor)."""
+        cols = COLUNAS[nome]
+        vazio = np.zeros(len(self.dic), dtype=bool)
+        exata = self.mascaras[cols[-1]].get(valor, vazio)
+        aparentada = self.mascaras[cols[0]].get(grupo or valor, vazio) if len(cols) > 1 else vazio
+        return np.where(exata, NOTA_EXATA, np.where(aparentada, NOTA_APARENTADA, 0)).astype(np.float64)
 
-    def lista(self, cos, corrigidos, w):
-        pont = pontuar(cos, [self.mascara(nome, valores) for nome, valores in corrigidos.items()], w)
+    def termos(self, pedidos, proposta, grupos=None):
+        grupos = grupos or {}
+        return [(self.nota(nome, v, grupos.get(v)), PESOS[nome] * (1 if v == proposta.get(nome) else REFORCO))
+                for nome, valores in pedidos.items() for v in sorted(set(valores))]
+
+    def lista(self, cos, pedidos, proposta, grupos, w):
+        pont = pontuar(cos, self.termos(pedidos, proposta, grupos), w)
         ordem = np.argsort(-pont, kind="stable")
         return [{"id": int(self.dic[g]["id"]), "name": self.dic[g]["name"], "video": self.dic[g]["video"],
                  "semelhanca": round(float(cos[g]), 4), "pontuacao": round(float(pont[g]), 4)} for g in ordem]

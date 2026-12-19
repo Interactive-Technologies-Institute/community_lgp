@@ -27,6 +27,27 @@ export const COLUNAS: Record<string, string[]> = {
 	expressao: ['E'],
 };
 
+/**
+ * Pesos de cada parâmetro e notas de cada correspondência: os mesmos da pesquisa só por parâmetros
+ * (get_closest_signs, no Supabase), para as duas pesquisas pesarem os parâmetros da mesma forma.
+ */
+export const PESOS: Record<string, number> = {
+	configuracao: 100,
+	localizacao: 90,
+	movimento: 80,
+	orientacao: 70,
+	expressao: 60,
+};
+/** O gesto tem o valor. */
+export const NOTA_EXATA = 5;
+/** O gesto tem um valor do mesmo grupo (irmão, o próprio grupo ou um valor dentro do grupo). */
+export const NOTA_APARENTADA = 3;
+/** Um valor escolhido pela pessoa (diferente do proposto) pesa o dobro de um proposto. */
+export const REFORCO = 2;
+
+/** Um parâmetro com que se pontua: a nota de cada gesto (0, 3 ou 5) e o seu peso. */
+export type Termo = { nota: Float64Array; peso: number };
+
 /** Arredondamento para o par mais próximo nos empates, como o numpy. */
 function arredondarPar(v: number) {
 	const f = Math.floor(v);
@@ -261,24 +282,48 @@ export class Dicionario {
 		);
 	}
 
-	/** Fração dos valores escolhidos que cada gesto tem (um valor que nenhum gesto tem conta 0). */
-	mascara(nome: string, valores: string[]): Float64Array {
+	/**
+	 * Nota de cada gesto para um valor: 5 se o tem; 3 se tem algum valor do mesmo grupo; 0 se não.
+	 * Só a configuração (HG/H) e a localização (LR/L) têm grupos. `grupo` é o pai do valor na tabela
+	 * de parâmetros (vem do browser); sem pai, o grupo é o próprio valor. Como a coluna do grupo
+	 * guarda, para cada gesto, o pai de cada valor fino (ou o próprio, se não tiver pai), isto dá o
+	 * mesmo que o get_closest_signs: irmãos, o pai e os filhos contam como aparentados.
+	 */
+	nota(nome: string, valor: string, grupo?: string): Float64Array {
+		const cols = COLUNAS[nome];
+		const exata = this.mascaras[cols[cols.length - 1]].get(valor);
+		const aparentada = cols.length > 1 ? this.mascaras[cols[0]].get(grupo || valor) : undefined;
 		const out = new Float64Array(this.n);
-		for (const v of valores) {
-			const col = COLUNAS[nome].find((c) => this.mascaras[c].has(v));
-			if (!col) continue;
-			const m = this.mascaras[col].get(v)!;
-			for (let g = 0; g < this.n; g++) out[g] += m[g] / valores.length;
+		for (let g = 0; g < this.n; g++) {
+			out[g] = exata?.[g] ? NOTA_EXATA : aparentada?.[g] ? NOTA_APARENTADA : 0;
 		}
 		return out;
 	}
 
-	lista(cos: Float64Array, corrigidos: Record<string, string[]>, w: number): Resultado[] {
-		const pont = pontuar(
-			cos,
-			Object.entries(corrigidos).map(([nome, valores]) => this.mascara(nome, valores)),
-			w
-		);
+	/** Um termo por valor pedido; os que não são o proposto pesam REFORCO vezes mais. */
+	termos(
+		pedidos: Record<string, string[]>,
+		proposta: Record<string, string | null>,
+		grupos: Record<string, string> = {}
+	): Termo[] {
+		const out: Termo[] = [];
+		for (const [nome, valores] of Object.entries(pedidos)) {
+			for (const v of [...new Set(valores)].sort()) {
+				const peso = PESOS[nome] * (v === proposta[nome] ? 1 : REFORCO);
+				out.push({ nota: this.nota(nome, v, grupos[v]), peso });
+			}
+		}
+		return out;
+	}
+
+	lista(
+		cos: Float64Array,
+		pedidos: Record<string, string[]>,
+		proposta: Record<string, string | null>,
+		grupos: Record<string, string>,
+		w: number
+	): Resultado[] {
+		const pont = pontuar(cos, this.termos(pedidos, proposta, grupos), w);
 		return ordenar(pont).map((g) => ({
 			id: this.gestos[g].id,
 			name: this.gestos[g].name,
@@ -289,7 +334,14 @@ export class Dicionario {
 	}
 }
 
-/** Só contam os parâmetros mudados ou preenchidos: deixar só o valor proposto não é uma correção. */
+/** Os valores propostos, no formato de um pedido (os parâmetros sem proposta ficam de fora). */
+export function propostosComoPedidos(proposta: Record<string, string | null>) {
+	const out: Record<string, string[]> = {};
+	for (const [nome, v] of Object.entries(proposta)) if (v) out[nome] = [v];
+	return out;
+}
+
+/** Os parâmetros mudados ou preenchidos: deixar só o valor proposto não é uma correção. */
 export function corrigidos(
 	pedidos: Record<string, string[]>,
 	proposta: Record<string, string | null>
@@ -304,8 +356,11 @@ export function corrigidos(
 	return out;
 }
 
-/** (1 - w) * z(semelhança) + w * média das máscaras dos parâmetros corrigidos. */
-export function pontuar(cos: Float64Array, mascaras: Float64Array[], w: number): Float64Array {
+/**
+ * (1 - w) * z(semelhança) + w * fração dos parâmetros: a soma de peso x nota, a dividir pelo
+ * máximo possível (todos com nota 5), entre 0 e 1. Sem parâmetros, a fração é 0.
+ */
+export function pontuar(cos: Float64Array, termos: Termo[], w: number): Float64Array {
 	const n = cos.length;
 	let media = 0;
 	for (let i = 0; i < n; i++) media += cos[i];
@@ -313,11 +368,13 @@ export function pontuar(cos: Float64Array, mascaras: Float64Array[], w: number):
 	let variancia = 0;
 	for (let i = 0; i < n; i++) variancia += (cos[i] - media) ** 2;
 	const dp = Math.sqrt(variancia / n) + 1e-8;
+	let maximo = 0;
+	for (const t of termos) maximo += t.peso * NOTA_EXATA;
 	const out = new Float64Array(n);
 	for (let i = 0; i < n; i++) {
-		let frac = 0;
-		for (const m of mascaras) frac += m[i] / mascaras.length;
-		out[i] = (1 - w) * ((cos[i] - media) / dp) + w * frac;
+		let soma = 0;
+		for (const t of termos) soma += t.peso * t.nota[i];
+		out[i] = (1 - w) * ((cos[i] - media) / dp) + w * (maximo > 0 ? soma / maximo : 0);
 	}
 	return out;
 }

@@ -35,16 +35,13 @@ const pesquisa = (pontos: number[]) =>
 	post('/pesquisa', binario(pontos), 'application/octet-stream');
 const reordenar = (obj: unknown) => post('/reordenar', JSON.stringify(obj), 'application/json');
 
-await teste('pesquisa: cada gesto fica em 1.º, com a mesma proposta', async () => {
+await teste('pesquisa: o mesmo 1.º que a referência, com a mesma proposta', async () => {
 	const t = Date.now();
 	for (const c of ref.casos.slice(0, 12)) {
 		const { r, corpo } = await pesquisa(c.pontos);
 		assert.equal(r.status, 200, JSON.stringify(corpo));
-		assert.equal(
-			corpo.resultados[0].id,
-			c.id,
-			`gesto ${c.id} ficou atrás de ${corpo.resultados[0].id}`
-		);
+		// A lista inicial já conta com os propostos: é o primeiro caso da referência.
+		assert.equal(corpo.resultados[0].id, c.listas[0].ids[0], `1.º diferente no gesto ${c.id}`);
 		assert.deepEqual(corpo.propostos, c.propostos);
 		assert.equal(corpo.vetor.length, 256);
 	}
@@ -55,7 +52,11 @@ await teste('reordenar: mesmas correções e mesmo 1.º que a referência', asyn
 	for (const c of ref.casos.slice(0, 6)) {
 		const { corpo: p } = await pesquisa(c.pontos);
 		for (const l of c.listas) {
-			const { r, corpo } = await reordenar({ vetor: p.vetor, parametros: l.parametros });
+			const { r, corpo } = await reordenar({
+				vetor: p.vetor,
+				parametros: l.parametros,
+				grupos: l.grupos,
+			});
 			assert.equal(r.status, 200, JSON.stringify(corpo));
 			assert.deepEqual(corpo.corrigidos, l.corrigidos);
 			assert.equal(corpo.resultados[0].id, l.ids[0]);
@@ -87,6 +88,10 @@ await teste('erros: pedidos inválidos', async () => {
 	);
 	assert.equal((await reordenar({ vetor: p.vetor, parametros: { HG: ['4uEj'] } })).r.status, 422);
 	assert.equal((await reordenar({ vetor: p.vetor, parametros: {}, w: 2 })).r.status, 422);
+	assert.equal(
+		(await reordenar({ vetor: p.vetor, parametros: {}, grupos: { a: 1 } })).r.status,
+		422
+	);
 	assert.equal((await post('/reordenar', 'não é json', 'application/json')).r.status, 422);
 	assert.equal((await fetch(url + '/outra', { method: 'POST' })).status, 404);
 });

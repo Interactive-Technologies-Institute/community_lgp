@@ -57,9 +57,15 @@ export async function pesquisar(pontos: Float32Array, signal?: AbortSignal) {
 	};
 }
 
+/**
+ * `parametros`: os valores que ficaram preenchidos, por parâmetro. `grupos`: o pai de cada valor na
+ * tabela de parâmetros, para o serviço dar nota aos valores do mesmo grupo (como a pesquisa por
+ * parâmetros).
+ */
 export async function reordenar(
 	id: string,
 	parametros: Record<string, string[]>,
+	grupos: Record<string, string>,
 	signal?: AbortSignal
 ) {
 	const vetor = vetores.get(id);
@@ -67,7 +73,7 @@ export async function reordenar(
 	const corpo = await pedir('/reordenar', {
 		method: 'POST',
 		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify({ vetor, parametros }),
+		body: JSON.stringify({ vetor, parametros, grupos }),
 		signal,
 	});
 	return {

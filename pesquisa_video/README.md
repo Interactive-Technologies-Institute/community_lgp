@@ -2,10 +2,13 @@
 
 Grava-se ou carrega-se um gesto na página do dicionário (separador **Vídeo**) e aparecem os gestos mais
 parecidos, com a configuração, a localização e o movimento propostos na mesma barra da pesquisa por
-gesto. Depois de mudar ou preencher parâmetros, carregar na lupa reordena a lista, sem filtrar. Em cada
-parâmetro mudado ou preenchido, o gesto ganha a fração dos valores escolhidos que tem (com dois
-movimentos escolhidos, 1 se tiver os dois e 0.5 se tiver um), e a pontuação é
-`(1 - w) * z(semelhança) + w * média dessas frações`, com `w = 0.3`.
+gesto. A lista nunca é filtrada, só ordenada, por
+`(1 - w) * z(semelhança) + w * fração dos parâmetros`, com `w = 0.3`. A fração usa os pesos e as
+notas da pesquisa só por parâmetros (`get_closest_signs`): configuração 100, localização 90, movimento
+80, orientação 70, expressão 60; nota 5 se o gesto tem o valor, 3 se tem um valor do mesmo grupo. É a
+soma de peso x nota a dividir pelo máximo possível. A lista inicial já conta com os propostos; um
+valor escolhido pela pessoa (diferente do proposto) pesa o dobro, e um parâmetro vazio ou não
+reconhecido não conta.
 
 ## Como funciona
 

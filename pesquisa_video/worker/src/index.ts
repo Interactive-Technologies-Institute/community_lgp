@@ -2,19 +2,20 @@
 //
 //   POST /pesquisa   corpo: os pontos da pose (Float32, frames x 75 x 2, por linhas), extraídos no
 //                    browser com o MediaPipe Holistic. O vídeo nunca chega aqui.
-//                    Devolve todos os gestos, do mais para o menos parecido, os parâmetros
-//                    propostos pelo voto do top-10 e o vetor da pesquisa.
-//   POST /reordenar  JSON { vetor, parametros: { parâmetro: [valores] }, w? }: a lista reordenada.
+//                    Devolve todos os gestos, ordenados pela semelhança e pelos parâmetros
+//                    propostos pelo voto do top-10, a proposta e o vetor da pesquisa.
+//   POST /reordenar  JSON { vetor, parametros: { parâmetro: [valores] }, grupos?: { valor: pai }, w? }:
+//                    a lista reordenada com os parâmetros que a pessoa deixou preenchidos.
 //
 // Não guarda nada: para reordenar, o browser devolve o vetor que recebeu na pesquisa.
-import { COLUNAS, corrigidos, PONTOS, preprocessar, temMaos } from './nucleo';
+import { COLUNAS, corrigidos, PONTOS, preprocessar, propostosComoPedidos, temMaos } from './nucleo';
 import { obterMotor, vetorDe, type Bucket } from './modelo';
 
 export interface Env {
 	PESQUISA_VIDEO: Bucket;
 	/** Origens aceites, separadas por vírgulas; "*" num subdomínio, ex.: https://*.projeto.pages.dev */
 	ORIGENS: string;
-	/** Peso das correções na pontuação (0.3 por omissão). */
+	/** Peso dos parâmetros na pontuação, contra a semelhança do vídeo (0.3 por omissão). */
 	W?: string;
 }
 
@@ -88,11 +89,14 @@ async function pesquisa(req: Request, env: Env) {
 	const vetor = await vetorDe(motor, preprocessar(pontos, motor.dic.meta.canais === 4));
 	const cos = motor.dic.semelhancas(vetor);
 	const w = pesoW(env);
+	const propostos = motor.dic.proposta(cos);
+	// Os propostos (configuração, localização e movimento) são grupos ou valores sem pai: não
+	// precisam de `grupos`.
 	return {
 		vetor: Array.from(vetor),
 		w,
-		propostos: motor.dic.proposta(cos),
-		resultados: motor.dic.lista(cos, {}, w),
+		propostos,
+		resultados: motor.dic.lista(cos, propostosComoPedidos(propostos), propostos, {}, w),
 	};
 }
 
@@ -100,10 +104,11 @@ async function reordenar(req: Request, env: Env) {
 	const pedido = (await req.json().catch(() => null)) as {
 		vetor?: unknown;
 		parametros?: unknown;
+		grupos?: unknown;
 		w?: unknown;
 	} | null;
 	const motor = await obterMotor(env.PESQUISA_VIDEO);
-	const { vetor, parametros = {} } = pedido ?? {};
+	const { vetor, parametros = {}, grupos = {} } = pedido ?? {};
 	if (
 		!Array.isArray(vetor) ||
 		vetor.length !== motor.dic.dim ||
@@ -126,10 +131,27 @@ async function reordenar(req: Request, env: Env) {
 			throw new ErroPedido(422, `Parâmetro inválido: ${nome}`);
 		}
 	}
+	// O pai de cada valor na tabela de parâmetros, para as correspondências aparentadas.
+	if (
+		typeof grupos !== 'object' ||
+		grupos === null ||
+		Array.isArray(grupos) ||
+		Object.keys(grupos).length > 500 ||
+		!Object.entries(grupos).every(
+			([k, v]) => k.length <= 64 && typeof v === 'string' && v.length <= 64
+		)
+	) {
+		throw new ErroPedido(422, 'Grupos inválidos.');
+	}
 	const w = pesoW(env, pedido?.w);
 	const cos = motor.dic.semelhancas(vetor as number[]);
-	const corr = corrigidos(pedidos as Record<string, string[]>, motor.dic.proposta(cos));
-	return { w, corrigidos: corr, resultados: motor.dic.lista(cos, corr, w) };
+	const proposta = motor.dic.proposta(cos);
+	const p = pedidos as Record<string, string[]>;
+	return {
+		w,
+		corrigidos: corrigidos(p, proposta),
+		resultados: motor.dic.lista(cos, p, proposta, grupos as Record<string, string>, w),
+	};
 }
 
 export default {

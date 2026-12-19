@@ -153,9 +153,12 @@
 		const idEnviado = $videoSearchId;
 		// Parâmetros vazios ou não reconhecidos não vão no pedido: o serviço só usa os que recebe.
 		const escolhidos: Record<string, string[]> = {};
+		const grupos: Record<string, string> = {};
 		for (const tipo of TIPOS) {
 			for (const p of valores[tipo]) {
-				if (p.code) (escolhidos[NOMES[tipo]] ??= []).push(p.code);
+				if (!p.code) continue;
+				(escolhidos[NOMES[tipo]] ??= []).push(p.code);
+				if (p.parent) grupos[p.code] = p.parent;
 			}
 		}
 
@@ -166,7 +169,12 @@
 		videoSearchReordering.set(true);
 		const minimo = new Promise((resolve) => setTimeout(resolve, MIN_PESQUISA_MS));
 		try {
-			const { corrigidos, resultados } = await reordenar(idEnviado, escolhidos, controller.signal);
+			const { corrigidos, resultados } = await reordenar(
+				idEnviado,
+				escolhidos,
+				grupos,
+				controller.signal
+			);
 			// Só se ainda for o último pedido e a mesma pesquisa (pode ter-se gravado de novo).
 			if (!atual()) return;
 			await Promise.all([showVideoSearchPage(supabase, resultados, 1), minimo]);
